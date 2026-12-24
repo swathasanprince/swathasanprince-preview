@@ -1,0 +1,4 @@
+User-agent: *
+Allow: /
+
+Sitemap: https://swathasanprince.github.io/sitemap.xml

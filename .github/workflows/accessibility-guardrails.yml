@@ -1,0 +1,98 @@
+name: Accessibility and document structure guardrails
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  document-quality:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check essential accessibility and HTML structure
+        run: |
+          python - <<'PY'
+          from html.parser import HTMLParser
+          from pathlib import Path
+          import sys
+
+          PAGES = ["index.html", "his-story.html", "inner-frontier.html", "unwritten-chapters.html", "the-exchange.html"]
+          ERRORS = []
+
+          class Audit(HTMLParser):
+              VOID = {"area","base","br","col","embed","hr","img","input","link","meta","param","source","track","wbr"}
+              def __init__(self):
+                  super().__init__(convert_charrefs=True)
+                  self.lang = None
+                  self.viewport = False
+                  self.mains = 0
+                  self.h1 = 0
+                  self.ids = set()
+                  self.images = []
+                  self.controls = []
+                  self.labels = set()
+                  self.buttons = []
+                  self.blank_links = []
+                  self.iframes = []
+                  self.button_stack = []
+              def handle_starttag(self, tag, attrs):
+                  a = dict(attrs)
+                  if tag == "html": self.lang = a.get("lang")
+                  if tag == "meta" and a.get("name", "").lower() == "viewport": self.viewport = bool(a.get("content"))
+                  if tag == "main": self.mains += 1
+                  if tag == "h1": self.h1 += 1
+                  if a.get("id"):
+                      if a["id"] in self.ids: ERRORS.append(f"Duplicate id: {a['id']}")
+                      self.ids.add(a["id"])
+                  if tag == "img": self.images.append(a)
+                  if tag in ("input", "select", "textarea"): self.controls.append(a)
+                  if tag == "label" and a.get("for"): self.labels.add(a["for"])
+                  if tag == "button":
+                      self.buttons.append({"attrs": a, "text": []})
+                      self.button_stack.append(len(self.buttons)-1)
+                  if tag == "a" and a.get("target", "").lower() == "_blank": self.blank_links.append(a)
+                  if tag == "iframe": self.iframes.append(a)
+              def handle_data(self, data):
+                  for index in self.button_stack: self.buttons[index]["text"].append(data)
+              def handle_endtag(self, tag):
+                  if tag == "button" and self.button_stack: self.button_stack.pop()
+
+          for filename in PAGES:
+              path = Path(filename)
+              if not path.is_file():
+                  ERRORS.append(f"{filename}: missing page")
+                  continue
+              audit = Audit()
+              audit.feed(path.read_text(encoding="utf-8"))
+              if not audit.lang: ERRORS.append(f"{filename}: html lang attribute missing")
+              if not audit.viewport: ERRORS.append(f"{filename}: responsive viewport metadata missing")
+              if audit.mains != 1: ERRORS.append(f"{filename}: expected exactly one main landmark, found {audit.mains}")
+              if audit.h1 != 1: ERRORS.append(f"{filename}: expected exactly one h1, found {audit.h1}")
+              for image in audit.images:
+                  if "alt" not in image: ERRORS.append(f"{filename}: image missing alt text")
+              for control in audit.controls:
+                  if control.get("type", "").lower() in ("hidden", "submit", "button", "reset"): continue
+                  control_id = control.get("id")
+                  if not control_id or (control_id not in audit.labels and not control.get("aria-label") and not control.get("aria-labelledby")):
+                      ERRORS.append(f"{filename}: form control lacks a programmatic label: {control}")
+              for button in audit.buttons:
+                  attrs = button["attrs"]
+                  if not "".join(button["text"]).strip() and not attrs.get("aria-label") and not attrs.get("aria-labelledby") and not attrs.get("title"):
+                      ERRORS.append(f"{filename}: button has no accessible name")
+              for link in audit.blank_links:
+                  rel = set(link.get("rel", "").lower().split())
+                  if not {"noopener", "noreferrer"} & rel:
+                      ERRORS.append(f"{filename}: target=_blank link should include rel=noopener or noreferrer")
+              for frame in audit.iframes:
+                  if not frame.get("title"): ERRORS.append(f"{filename}: iframe missing title")
+
+          if ERRORS:
+              print("\\n".join("ERROR: " + item for item in ERRORS))
+              sys.exit(1)
+          print(f"Accessibility guardrails passed across {len(PAGES)} canonical pages.")
+          PY

@@ -1,0 +1,39 @@
+name: Identity reference file integrity
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  identity-reference:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Validate llms.txt identity guidance
+        run: |
+          python - <<'PY'
+          from pathlib import Path
+          import sys
+
+          path = Path("llms.txt")
+          if not path.is_file():
+              sys.exit("llms.txt is missing")
+          text = path.read_text(encoding="utf-8")
+          required = [
+              "# Swat Hasan Prince",
+              "https://swathasanprince.github.io/",
+              "https://www.linkedin.com/in/swat-hasan-prince/",
+              "https://idlcamc.com/",
+              "https://genexinfosys.com/",
+              "https://swathasanprince.github.io/sitemap.xml",
+          ]
+          missing = [item for item in required if item not in text]
+          if missing:
+              sys.exit("Missing required identity guidance: " + ", ".join(missing))
+          print("Identity reference file is present and includes canonical identity references.")
+          PY

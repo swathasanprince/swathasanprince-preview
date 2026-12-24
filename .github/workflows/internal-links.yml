@@ -1,0 +1,87 @@
+name: Internal link and asset checks
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  internal-links:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Validate local links, fragments and assets
+        run: |
+          python - <<'PY'
+          import pathlib
+          import sys
+          from html.parser import HTMLParser
+          from urllib.parse import unquote, urlsplit
+
+          ROOT = pathlib.Path(".").resolve()
+          ERRORS = []
+          HTML_FILES = sorted(ROOT.glob("*.html"))
+
+          class Links(HTMLParser):
+              def __init__(self, path):
+                  super().__init__(convert_charrefs=True)
+                  self.path = path
+                  self.references = []
+                  self.ids = set()
+              def handle_starttag(self, tag, attrs):
+                  attrs = dict(attrs)
+                  if attrs.get("id"):
+                      self.ids.add(attrs["id"])
+                  if attrs.get("name") and tag.lower() == "a":
+                      self.ids.add(attrs["name"])
+                  for key in ("href", "src", "poster"):
+                      value = attrs.get(key)
+                      if value:
+                          self.references.append((key, value.strip()))
+
+          audits = {}
+          for path in HTML_FILES:
+              audit = Links(path)
+              audit.feed(path.read_text(encoding="utf-8"))
+              audits[path] = audit
+
+          for source, audit in audits.items():
+              for attribute, raw in audit.references:
+                  if not raw or raw.startswith(("#", "mailto:", "tel:", "javascript:", "data:")):
+                      if raw.startswith("#") and len(raw) > 1 and unquote(raw[1:]) not in audit.ids:
+                          ERRORS.append(f"{source.relative_to(ROOT)}: missing fragment {raw}")
+                      continue
+                  parsed = urlsplit(raw)
+                  if parsed.scheme or parsed.netloc:
+                      continue
+                  target_name = unquote(parsed.path)
+                  if not target_name:
+                      target = source
+                  else:
+                      target = (source.parent / target_name).resolve()
+                  if ROOT not in target.parents and target != ROOT:
+                      ERRORS.append(f"{source.relative_to(ROOT)}: reference escapes repository: {raw}")
+                      continue
+                  if not target.exists() or not target.is_file():
+                      ERRORS.append(f"{source.relative_to(ROOT)}: broken local {attribute}: {raw}")
+                      continue
+                  if parsed.fragment and target.suffix.lower() in (".html", ".htm"):
+                      target_audit = audits.get(target)
+                      if target_audit is None:
+                          target_audit = Links(target)
+                          target_audit.feed(target.read_text(encoding="utf-8"))
+                          audits[target] = target_audit
+                      if unquote(parsed.fragment) not in target_audit.ids:
+                          ERRORS.append(f"{source.relative_to(ROOT)}: missing fragment in {target.relative_to(ROOT)}: #{parsed.fragment}")
+
+          if ERRORS:
+              print("\\n".join("ERROR: " + item for item in ERRORS))
+              sys.exit(1)
+          print(f"Internal reference checks passed across {len(HTML_FILES)} HTML files.")
+          PY

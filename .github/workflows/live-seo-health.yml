@@ -1,0 +1,213 @@
+name: Live website SEO health check
+
+on:
+  push:
+    branches: [main]
+  schedule:
+    - cron: "0 3 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  live-health:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check live canonical pages, metadata, identity graph, sitemap, robots and identity reference
+        run: |
+          python - <<'PY'
+          import json
+          import sys
+          import urllib.request
+          import xml.etree.ElementTree as ET
+          from html.parser import HTMLParser
+
+          BASE = "https://swathasanprince.github.io/"
+          PAGES = [
+              BASE,
+              BASE + "his-story.html",
+              BASE + "inner-frontier.html",
+              BASE + "unwritten-chapters.html",
+              BASE + "the-exchange.html",
+          ]
+          ERRORS = []
+
+          class Audit(HTMLParser):
+              def __init__(self):
+                  super().__init__()
+                  self.title = []
+                  self.in_title = False
+                  self.canonical = []
+                  self.robots = []
+                  self.meta = {}
+                  self.jsonld = []
+                  self.in_jsonld = False
+                  self.script = []
+              def handle_starttag(self, tag, attrs):
+                  attrs = dict(attrs)
+                  if tag == "title":
+                      self.in_title = True
+                  if tag == "link" and "canonical" in attrs.get("rel", "").lower().split():
+                      self.canonical.append(attrs.get("href", ""))
+                  if tag == "meta":
+                      name = attrs.get("name", "").lower()
+                      prop = attrs.get("property", "").lower()
+                      if name == "robots":
+                          self.robots.append(attrs.get("content", ""))
+                      if name:
+                          self.meta[name] = attrs.get("content", "")
+                      if prop:
+                          self.meta[prop] = attrs.get("content", "")
+                  if tag == "script" and attrs.get("type", "").lower() == "application/ld+json":
+                      self.in_jsonld = True
+                      self.script = []
+              def handle_data(self, data):
+                  if self.in_title:
+                      self.title.append(data)
+                  if self.in_jsonld:
+                      self.script.append(data)
+              def handle_endtag(self, tag):
+                  if tag == "title":
+                      self.in_title = False
+                  if tag == "script" and self.in_jsonld:
+                      self.jsonld.append("".join(self.script))
+                      self.in_jsonld = False
+
+          def get(url):
+              request = urllib.request.Request(url, headers={"User-Agent": "SHP-SEO-HealthCheck/1.0"})
+              with urllib.request.urlopen(request, timeout=25) as response:
+                  return response.status, response.read().decode("utf-8", "replace")
+
+          for url in PAGES:
+              try:
+                  status, body = get(url)
+                  if status != 200:
+                      ERRORS.append(f"{url}: HTTP {status}")
+                      continue
+                  audit = Audit()
+                  audit.feed(body)
+                  if not "".join(audit.title).strip():
+                      ERRORS.append(f"{url}: title missing")
+                  if audit.canonical != [url]:
+                      ERRORS.append(f"{url}: canonical mismatch: {audit.canonical}")
+                  page_title = "".join(audit.title).strip()
+                  description = audit.meta.get("description", "").strip()
+                  if not description:
+                      ERRORS.append(f"{url}: meta description missing")
+                  if audit.meta.get("og:url") != url:
+                      ERRORS.append(f"{url}: Open Graph URL does not match canonical")
+                  if audit.meta.get("og:title") != page_title:
+                      ERRORS.append(f"{url}: Open Graph title does not match page title")
+                  if audit.meta.get("twitter:title") != page_title:
+                      ERRORS.append(f"{url}: Twitter title does not match page title")
+                  if audit.meta.get("og:description") != description:
+                      ERRORS.append(f"{url}: Open Graph description does not match meta description")
+                  if audit.meta.get("twitter:description") != description:
+                      ERRORS.append(f"{url}: Twitter description does not match meta description")
+                  og_image = audit.meta.get("og:image", "").strip()
+                  twitter_image = audit.meta.get("twitter:image", "").strip()
+                  if not og_image.startswith("https://"):
+                      ERRORS.append(f"{url}: Open Graph image must be an absolute HTTPS URL")
+                  if twitter_image != og_image:
+                      ERRORS.append(f"{url}: Twitter image does not match Open Graph image")
+                  if any("noindex" in item.lower() for item in audit.robots):
+                      ERRORS.append(f"{url}: noindex directive detected")
+                  if not audit.jsonld:
+                      ERRORS.append(f"{url}: JSON-LD missing")
+                  for index, block in enumerate(audit.jsonld, 1):
+                      try:
+                          json.loads(block)
+                      except json.JSONDecodeError as exc:
+                          ERRORS.append(f"{url}: JSON-LD block {index} invalid: {exc}")
+              except Exception as exc:
+                  ERRORS.append(f"{url}: fetch failed: {exc}")
+
+          # Validate the live homepage identity graph, not just JSON syntax.
+          try:
+              status, homepage_body = get(BASE)
+              homepage_audit = Audit()
+              homepage_audit.feed(homepage_body)
+              nodes = []
+              for block in homepage_audit.jsonld:
+                  parsed = json.loads(block)
+                  if isinstance(parsed, dict) and isinstance(parsed.get("@graph"), list):
+                      nodes.extend(parsed["@graph"])
+                  elif isinstance(parsed, dict):
+                      nodes.append(parsed)
+
+              by_type = {}
+              for node in nodes:
+                  node_type = node.get("@type")
+                  if isinstance(node_type, str):
+                      by_type.setdefault(node_type, []).append(node)
+
+              people = by_type.get("Person", [])
+              if len(people) != 1:
+                  ERRORS.append(f"Homepage must contain exactly one Person node; found {len(people)}")
+              else:
+                  person = people[0]
+                  if person.get("name") != "Swat Hasan Prince":
+                      ERRORS.append("Homepage Person name is incorrect")
+                  if person.get("jobTitle") != "Strategic Development Officer":
+                      ERRORS.append("Homepage Person jobTitle is incorrect")
+                  if person.get("worksFor", {}).get("@id") != BASE + "#idlc-asset-management":
+                      ERRORS.append("Homepage Person worksFor must resolve to IDLC Asset Management")
+                  if person.get("affiliation", {}).get("@id") != BASE + "#genex-infosys":
+                      ERRORS.append("Homepage Person affiliation must resolve to Genex Infosys")
+                  same_as = person.get("sameAs", [])
+                  required_profiles = [
+                      "https://www.linkedin.com/in/swat-hasan-prince/",
+                      "https://www.facebook.com/swat.hasan.prince",
+                      "https://about.me/swat-hasan-prince",
+                      "https://github.com/swathasanprince",
+                  ]
+                  for profile_url in required_profiles:
+                      if profile_url not in same_as:
+                          ERRORS.append(f"Homepage Person sameAs is missing {profile_url}")
+
+              organizations = by_type.get("Organization", [])
+              orgs_by_id = {item.get("@id"): item for item in organizations}
+              idlc = orgs_by_id.get(BASE + "#idlc-asset-management")
+              genex = orgs_by_id.get(BASE + "#genex-infosys")
+              if not idlc or idlc.get("name") != "IDLC Asset Management Limited":
+                  ERRORS.append("IDLC Asset Management Organization node is missing or incorrect")
+              if not genex or genex.get("name") != "Genex Infosys PLC":
+                  ERRORS.append("Genex Infosys Organization node is missing or incorrect")
+          except Exception as exc:
+              ERRORS.append(f"Live homepage identity graph check failed: {exc}")
+
+          try:
+              status, sitemap = get(BASE + "sitemap.xml")
+              root = ET.fromstring(sitemap)
+              ns = {"sm": "http://www.sitemaps.org/schemas/sitemap/0.9"}
+              locations = [node.text for node in root.findall(".//sm:loc", ns)]
+              if set(locations) != set(PAGES) or len(locations) != len(PAGES):
+                  ERRORS.append("Live sitemap does not exactly match the five canonical pages")
+          except Exception as exc:
+              ERRORS.append(f"Live sitemap check failed: {exc}")
+
+          try:
+              status, robots = get(BASE + "robots.txt")
+              if BASE + "sitemap.xml" not in robots:
+                  ERRORS.append("Live robots.txt does not reference the sitemap")
+          except Exception as exc:
+              ERRORS.append(f"Live robots.txt check failed: {exc}")
+
+          try:
+              status, identity = get(BASE + "llms.txt")
+              required_identity_text = [
+                  "Swat Hasan Prince",
+                  "https://www.linkedin.com/in/swat-hasan-prince/",
+              ]
+              for phrase in required_identity_text:
+                  if phrase not in identity:
+                      ERRORS.append(f"Live llms.txt is missing required identity text: {phrase}")
+          except Exception as exc:
+              ERRORS.append(f"Live llms.txt check failed: {exc}")
+
+          if ERRORS:
+              print("\n".join("ERROR: " + item for item in ERRORS))
+              sys.exit(1)
+          print("Live SEO health check passed: five canonical pages, JSON-LD, sitemap, robots.txt and llms.txt identity reference.")
+          PY

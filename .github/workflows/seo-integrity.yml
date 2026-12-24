@@ -1,0 +1,206 @@
+name: SEO integrity checks
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Validate identity graph, page metadata and crawl files
+        run: |
+          python - <<'PY'
+          import json
+          import pathlib
+          import sys
+          import xml.etree.ElementTree as ET
+          from datetime import date
+          from html.parser import HTMLParser
+
+          ROOT = pathlib.Path(".")
+          BASE = "https://swathasanprince.github.io/"
+          PAGES = {
+              "index.html": BASE,
+              "his-story.html": BASE + "his-story.html",
+              "inner-frontier.html": BASE + "inner-frontier.html",
+              "unwritten-chapters.html": BASE + "unwritten-chapters.html",
+              "the-exchange.html": BASE + "the-exchange.html",
+          }
+          ERRORS = []
+
+          class PageAudit(HTMLParser):
+              def __init__(self):
+                  super().__init__()
+                  self.title_parts = []
+                  self.in_title = False
+                  self.meta = {}
+                  self.properties = {}
+                  self.canonicals = []
+                  self.jsonld = []
+                  self.in_jsonld = False
+                  self.script_parts = []
+
+              def handle_starttag(self, tag, attrs):
+                  attrs = dict(attrs)
+                  tag = tag.lower()
+                  if tag == "title":
+                      self.in_title = True
+                  if tag == "meta":
+                      key = attrs.get("name", "").lower()
+                      if key:
+                          self.meta[key] = attrs.get("content", "")
+                      prop = attrs.get("property", "").lower()
+                      if prop:
+                          self.properties[prop] = attrs.get("content", "")
+                  if tag == "link" and "canonical" in attrs.get("rel", "").lower().split():
+                      self.canonicals.append(attrs.get("href", ""))
+                  if tag == "script" and attrs.get("type", "").lower() == "application/ld+json":
+                      self.in_jsonld = True
+                      self.script_parts = []
+
+              def handle_data(self, data):
+                  if self.in_title:
+                      self.title_parts.append(data)
+                  if self.in_jsonld:
+                      self.script_parts.append(data)
+
+              def handle_endtag(self, tag):
+                  tag = tag.lower()
+                  if tag == "title":
+                      self.in_title = False
+                  if tag == "script" and self.in_jsonld:
+                      self.jsonld.append("".join(self.script_parts))
+                      self.in_jsonld = False
+                      self.script_parts = []
+
+          audits = {}
+          for filename, expected_url in PAGES.items():
+              path = ROOT / filename
+              if not path.is_file():
+                  ERRORS.append(f"Required page is missing: {filename}")
+                  continue
+              audit = PageAudit()
+              audit.feed(path.read_text(encoding="utf-8"))
+              audits[filename] = audit
+              title = "".join(audit.title_parts).strip()
+              if not title:
+                  ERRORS.append(f"{filename}: missing title")
+              if not audit.meta.get("description", "").strip():
+                  ERRORS.append(f"{filename}: missing meta description")
+              if audit.canonicals != [expected_url]:
+                  ERRORS.append(f"{filename}: canonical must be exactly {expected_url}")
+              if audit.meta.get("robots", "").lower().find("noindex") >= 0:
+                  ERRORS.append(f"{filename}: page is marked noindex")
+              description = audit.meta.get("description", "").strip()
+              required_og = ("og:type", "og:url", "og:title", "og:description", "og:site_name", "og:image")
+              required_twitter = ("twitter:card", "twitter:title", "twitter:description", "twitter:image")
+              for key in required_og:
+                  if not audit.properties.get(key, "").strip():
+                      ERRORS.append(f"{filename}: missing Open Graph {key}")
+              for key in required_twitter:
+                  if not audit.meta.get(key, "").strip():
+                      ERRORS.append(f"{filename}: missing {key}")
+              if audit.properties.get("og:url") != expected_url:
+                  ERRORS.append(f"{filename}: Open Graph URL must match canonical URL")
+              if audit.properties.get("og:title") != title:
+                  ERRORS.append(f"{filename}: Open Graph title must match page title")
+              if audit.properties.get("og:description") != description:
+                  ERRORS.append(f"{filename}: Open Graph description must match meta description")
+              if audit.meta.get("twitter:title") != title:
+                  ERRORS.append(f"{filename}: Twitter title must match page title")
+              if audit.meta.get("twitter:description") != description:
+                  ERRORS.append(f"{filename}: Twitter description must match meta description")
+              if audit.properties.get("og:image") != audit.meta.get("twitter:image"):
+                  ERRORS.append(f"{filename}: Open Graph and Twitter images must match")
+              if not audit.jsonld:
+                  ERRORS.append(f"{filename}: no structured data block found")
+              for number, block in enumerate(audit.jsonld, 1):
+                  try:
+                      json.loads(block)
+                  except json.JSONDecodeError as exc:
+                      ERRORS.append(f"{filename}: JSON-LD block {number} is invalid: {exc}")
+
+          home = audits.get("index.html")
+          if home and home.jsonld:
+              try:
+                  data = json.loads(home.jsonld[0])
+                  graph = data.get("@graph", [])
+                  ids = [node.get("@id") for node in graph if isinstance(node, dict) and node.get("@id")]
+                  if len(ids) != len(set(ids)):
+                      ERRORS.append("Homepage identity graph contains duplicate @id values")
+                  types = {node.get("@type") for node in graph if isinstance(node, dict)}
+                  for required in {"WebSite", "ProfilePage", "Person", "Organization"}:
+                      if required not in types:
+                          ERRORS.append(f"Homepage identity graph is missing {required}")
+                  person = next((n for n in graph if isinstance(n, dict) and n.get("@type") == "Person"), None)
+                  if not person:
+                      ERRORS.append("Homepage Person entity is missing")
+                  else:
+                      for field in ("name", "alternateName", "sameAs", "worksFor", "affiliation", "hasOccupation", "alumniOf", "knowsAbout"):
+                          if not person.get(field):
+                              ERRORS.append(f"Person entity is missing {field}")
+                      if len(person.get("sameAs", [])) != len(set(person.get("sameAs", []))):
+                          ERRORS.append("Person sameAs contains duplicate profile URLs")
+                      for field in ("worksFor", "affiliation"):
+                          ref = person.get(field, {}).get("@id")
+                          if ref and ref not in ids:
+                              ERRORS.append(f"Person {field} reference does not resolve: {ref}")
+
+                      nodes_by_id = {
+                          node.get("@id"): node
+                          for node in graph
+                          if isinstance(node, dict) and node.get("@id")
+                      }
+                      works_for_id = person.get("worksFor", {}).get("@id")
+                      affiliation_id = person.get("affiliation", {}).get("@id")
+                      works_for = nodes_by_id.get(works_for_id, {})
+                      affiliation = nodes_by_id.get(affiliation_id, {})
+                      if works_for.get("name") != "IDLC Asset Management Limited":
+                          ERRORS.append("Person worksFor must identify IDLC Asset Management Limited")
+                      if person.get("jobTitle") != "Strategic Development Officer":
+                          ERRORS.append("Person jobTitle must match the current Strategic Development Officer role")
+              except (ValueError, TypeError) as exc:
+                  ERRORS.append(f"Homepage identity graph could not be checked: {exc}")
+
+          try:
+              tree = ET.parse(ROOT / "sitemap.xml")
+              ns = {"sm": "http://www.sitemaps.org/schemas/sitemap/0.9"}
+              entries = tree.findall(".//sm:url", ns)
+              locations = [entry.findtext("sm:loc", namespaces=ns) for entry in entries]
+              expected = set(PAGES.values())
+              if len(locations) != len(set(locations)):
+                  ERRORS.append("Sitemap contains duplicate URLs")
+              if set(locations) != expected:
+                  ERRORS.append("Sitemap URLs do not exactly match the five canonical pages")
+              for entry in entries:
+                  lastmod = entry.findtext("sm:lastmod", namespaces=ns)
+                  if lastmod:
+                      try:
+                          date.fromisoformat(lastmod)
+                      except ValueError:
+                          ERRORS.append(f"Sitemap has invalid lastmod date: {lastmod}")
+          except (ET.ParseError, OSError) as exc:
+              ERRORS.append(f"Sitemap XML could not be parsed: {exc}")
+
+          robots_path = ROOT / "robots.txt"
+          if not robots_path.is_file():
+              ERRORS.append("robots.txt is missing")
+          else:
+              robots = robots_path.read_text(encoding="utf-8")
+              if "Sitemap: " + BASE + "sitemap.xml" not in robots:
+                  ERRORS.append("robots.txt does not reference the canonical sitemap")
+
+          if ERRORS:
+              print("\n".join("ERROR: " + error for error in ERRORS))
+              sys.exit(1)
+          print(f"SEO integrity checks passed: {len(audits)} canonical pages, valid JSON-LD, identity graph, metadata, sitemap and robots.txt.")
+          PY
