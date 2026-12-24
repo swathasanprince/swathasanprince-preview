@@ -81,3 +81,30 @@ body{font-kerning:normal;text-rendering:optimizeLegibility}
  html{scroll-behavior:auto}
  *,*:before,*:after{animation-duration:.01ms!important;animation-iteration-count:1!important;transition-duration:.01ms!important;scroll-behavior:auto!important}
 }
+
+/* Page-specific art direction, using only existing words and elements. */
+body.page-story .story-narrative{counter-reset:story-section}
+body.page-story .story-narrative h2{position:relative;padding-top:22px;border-top:1px solid var(--archive-rule)}
+body.page-story .story-narrative h2:before{counter-increment:story-section;content:"FIELD NOTE 0" counter(story-section);display:block;margin-bottom:13px;font:9px var(--mono);letter-spacing:.16em;color:var(--archive-copper)}
+body.page-story .story-scene{position:relative;overflow:hidden}
+body.page-story .story-scene:before{content:"";position:absolute;inset:0;pointer-events:none;opacity:.22;background:repeating-linear-gradient(135deg,transparent 0 18px,rgba(198,166,108,.12) 19px 20px)}
+body.page-inner .page-hero:before{background:linear-gradient(transparent,#c6a66c,transparent);opacity:.7}
+body.page-inner .content{background-image:radial-gradient(circle at 80% 15%,rgba(198,166,108,.08) 0 1px,transparent 1.5px);background-size:42px 42px}
+body.page-inner .prose h2{position:relative;padding-bottom:14px;border-bottom:1px solid rgba(198,166,108,.25)}
+body.page-inner .card{border:1px solid rgba(198,166,108,.3)}
+body.page-unwritten .page-hero{background-image:radial-gradient(ellipse at 72% 30%,rgba(198,166,108,.12),transparent 36%),linear-gradient(135deg,transparent 49.8%,rgba(198,166,108,.06) 50%,transparent 50.2%)}
+body.page-unwritten .page-hero .intro{max-width:52ch}
+body.page-unwritten .story-trigger{position:relative;transition:background .3s ease,border-color .3s ease,transform .3s ease}
+body.page-unwritten .story-trigger:hover{transform:translateY(-3px);border-color:var(--archive-brass)!important;background:rgba(198,166,108,.06)}
+body.page-exchange .exchange-cover{position:relative;isolation:isolate}
+body.page-exchange .exchange-cover:after{content:"";position:absolute;z-index:-1;inset:0;pointer-events:none;opacity:.24;background:radial-gradient(circle at 15% 20%,rgba(169,84,54,.2),transparent 30%),radial-gradient(circle at 88% 80%,rgba(198,166,108,.18),transparent 28%)}
+body.page-exchange .exchange-emblem{filter:drop-shadow(0 14px 20px rgba(23,32,30,.08))}
+body.page-exchange .exchange-form{border:1px solid rgba(198,166,108,.35)}
+body.page-exchange .exchange-form input:focus-visible,
+body.page-exchange .exchange-form select:focus-visible,
+body.page-exchange .exchange-form textarea:focus-visible{outline-color:var(--archive-brass)!important;box-shadow:0 0 0 3px rgba(198,166,108,.16)}
+@media(max-width:560px){
+ body.page-story .story-narrative h2{padding-top:18px}
+ body.page-inner .content{background-size:30px 30px}
+ body.page-unwritten .page-hero{min-height:60svh}
+}
