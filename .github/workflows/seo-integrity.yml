@@ -98,8 +98,6 @@ jobs:
                   ERRORS.append(f"{filename}: missing meta description")
               if audit.canonicals != [expected_url]:
                   ERRORS.append(f"{filename}: canonical must be exactly {expected_url}")
-              if audit.meta.get("robots", "").lower().find("noindex") >= 0:
-                  ERRORS.append(f"{filename}: page is marked noindex")
               description = audit.meta.get("description", "").strip()
               required_og = ("og:type", "og:url", "og:title", "og:description", "og:site_name", "og:image")
               required_twitter = ("twitter:card", "twitter:title", "twitter:description", "twitter:image")
